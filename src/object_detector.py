@@ -17,9 +17,9 @@ KERNEL = np.ones((3, 3), np.uint8)
 
 
 def clean_mask(mask):
-    """Opening removes isolated pixels and closing fills small holes (erosion + dilation)."""
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, KERNEL)
-    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, KERNEL, iterations=2)
+    """Opening (erosion + dilation) removes isolated pixels, closing (dilation + erosion) fills small holes."""
+    mask = cv2.dilate(cv2.erode(mask, KERNEL), KERNEL)
+    return cv2.erode(cv2.dilate(mask, KERNEL, iterations=2), KERNEL, iterations=2)
 
 
 def looks_like_label(contour, area):

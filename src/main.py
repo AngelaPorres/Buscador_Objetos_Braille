@@ -5,24 +5,26 @@
 3. Walk with the vest on: the voice says how close you are (cold, warm, hot, burning).
 4. Pick the object up and lift it: "found". Then show another object card to look for something else.
 
-Keys: 'v' starts / stops recording a video (saved in videos/), 'r' cancels the search,
-'p' locks the program again (asks for the password), 'q' quits.
+On screen: green box = vest measured in this frame, yellow box = vest hidden (Kalman prediction),
+red dot = position of the person (Kalman), white box = label of the object, white circle = its place.
+
+Keys: 'v' starts / stops recording a video (saved in videos/), 's' saves every step of the image
+processing (saved in docs/pipeline_search/), 'r' cancels the search, 'p' locks the program again
+(asks for the password), 'q' quits.
 Once the password is right, c, l, b and e also start a search (in case a card is not read).
 """
+import os
 import time
-import unicodedata
-from collections import deque
-from pathlib import Path
 
 import cv2
 import numpy as np
 
 from camera import CAMERA_URL
 from card_detector import detect_card
-from color_mask import load_colors
+from color_mask import hsv_mask, load_colors
 from guide import HotColdGuide, ObjectLocator, all_phrases, phrase
-from object_detector import OBJECTS, find_label
-from person_tracker import PersonTracker
+from object_detector import OBJECTS, clean_mask, find_label
+from person_tracker import CLOSE_KERNEL, OPEN_KERNEL, PersonTracker
 from sequence_decoder import LetterStabilizer, SequenceDecoder
 from speaker import Speaker
 from undistortion import build_undistort_maps, load_calibration, scale_camera_matrix, undistort_frame
@@ -38,9 +40,13 @@ MESSAGES = {
     "cancel": "Búsqueda cancelada. Enseña la tarjeta de un objeto.",
 }
 
+# Output folders, in the project root (one folder above src/)
+PROJECT_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+VIDEO_FOLDER = os.path.join(PROJECT_FOLDER, "videos")
+STEPS_FOLDER = os.path.join(PROJECT_FOLDER, "docs", "pipeline_search")
+
 # Recording: the video is written at a fixed rate in real time (frames are repeated or skipped
 # when the program is slower or faster), so it plays at the right speed
-VIDEO_FOLDER = Path(__file__).resolve().parent.parent / "videos"
 VIDEO_FPS = 30
 
 # Colour (BGR) of the line person-object after each hint
@@ -51,19 +57,49 @@ WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
 RED = (0, 0, 255)
 GREEN = (0, 255, 0)
+YELLOW = (0, 255, 255)
 GREY = (128, 128, 128)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-
-def ascii_text(text):
-    """cv2.putText only draws ASCII letters: 'Frío' -> 'Frio', '¡Te quemas!' -> 'Te quemas!'."""
-    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+# cv2.putText only draws ASCII letters: 'Frío' -> 'Frio', '¡Te quemas!' -> 'Te quemas!'
+ASCII = str.maketrans("áéíóúÁÉÍÓÚñÑ", "aeiouAEIOUnN", "¡¿")
 
 
 def put_text(frame, text, origin, color=WHITE, scale=0.8):
     """Text with a black outline, readable on any background."""
     cv2.putText(frame, text, origin, FONT, scale, BLACK, 5)
     cv2.putText(frame, text, origin, FONT, scale, color, 2)
+
+
+def draw_box(frame, box, color, text):
+    """Bounding box (x, y, w, h) with its name above it."""
+    x, y, w, h = box
+    cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+    put_text(frame, text, (x, max(y - 8, 15)), color, 0.6)
+
+
+def save_steps(raw, undistorted, hsv, colors, target, result):
+    """Save every transformation of the image, in order (for the report)."""
+    os.makedirs(STEPS_FOLDER, exist_ok=True)
+    steps = {"00_raw": raw, "01_undistorted": undistorted, "02_hsv": hsv}
+
+    # Person: vest colour mask -> opening (erosion + dilation) -> closing (dilation + erosion)
+    vest = hsv_mask(hsv, colors["vest"]["lower"], colors["vest"]["upper"])
+    steps["03_vest_mask"] = vest
+    vest = cv2.dilate(cv2.erode(vest, OPEN_KERNEL), OPEN_KERNEL)
+    steps["04_vest_opened"] = vest
+    steps["05_vest_closed"] = cv2.erode(cv2.dilate(vest, CLOSE_KERNEL), CLOSE_KERNEL)
+
+    # Object (only while searching): label colour mask -> cleaned with opening and closing
+    if target is not None:
+        label = hsv_mask(hsv, colors[target]["lower"], colors[target]["upper"])
+        steps["06_label_mask"] = label
+        steps["07_label_cleaned"] = clean_mask(label)
+
+    steps["08_result"] = result
+    for name, img in steps.items():
+        cv2.imwrite(os.path.join(STEPS_FOLDER, f"{name}.png"), img)
+    print("Steps saved in", os.path.abspath(STEPS_FOLDER))
 
 
 def main():
@@ -81,7 +117,7 @@ def main():
         return
 
     speaker = Speaker(all_phrases() + list(MESSAGES.values()))  # records every phrase once
-    queue = deque()          # phrases waiting for the voice to be free
+    queue = []               # phrases waiting for the voice to be free
     last_said = ""           # last phrase said (shown at the bottom, like subtitles)
     decoder = SequenceDecoder()
     stabilizer = LetterStabilizer()
@@ -94,7 +130,7 @@ def main():
     last_hint = None
     last_box = None          # last vest box measured (its size is needed when the vest is hidden)
     map1 = map2 = None
-    writer = None            # cv2.VideoWriter while recording
+    out = None               # cv2.VideoWriter while recording
     record_start = frames_written = 0
     prev_time = time.perf_counter()
     fps = 0.0
@@ -125,6 +161,7 @@ def main():
         if not ret:
             print("Could not read a frame")
             break
+        raw = frame
 
         # Undistort (maps built only once, with the first frame)
         if map1 is None:
@@ -132,15 +169,19 @@ def main():
             map1, map2 = build_undistort_maps(K, dist, width, height)
             guide = HotColdGuide(scale_camera_matrix(K, width, height))
         frame = undistort_frame(frame, map1, map2)
+        undistorted = frame.copy()   # without drawings (for 's')
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         now = time.monotonic()
 
-        tracker.update(hsv)
+        # The tracker only runs once the password is right
+        if state != "password":
+            tracker.update(hsv)
+            if tracker.box is not None:
+                last_box = tracker.box
         person = tracker.position
-        if tracker.box is not None:
-            last_box = tracker.box
 
         corners = None
+        label = None
         if state == "password":
             # 1) Password: the braille cards G, U, I, A in order
             letter, corners, _ = detect_card(frame)
@@ -173,19 +214,29 @@ def main():
 
         # Voice: the next waiting phrase, when the current one has finished
         if queue and not speaker.busy(now):
-            last_said = queue.popleft()
+            last_said = queue.pop(0)
             speaker.say(last_said, now)
 
-        # Drawing: card outline, person (red), object place (white, grey if it is not in its place)
+        # Drawing: card outline, tracker bounding box and object label
         if corners is not None:
             cv2.polylines(frame, [corners.astype(np.int32)], True, GREEN, 3)
+        if tracker.box is not None:
+            draw_box(frame, tracker.box, GREEN, "Person")
+        elif person is not None and last_box is not None:
+            # Vest hidden: box of its last size around the Kalman prediction
+            w, h = last_box[2], last_box[3]
+            draw_box(frame, (person[0] - w // 2, person[1] - h // 2, w, h), YELLOW, "Person (Kalman)")
         if person is not None:
             cv2.circle(frame, person, 8, RED, -1)
+        if label is not None:
+            draw_box(frame, label["box"], WHITE, "Object")
         if state == "search" and locator.position is not None:
+            # Place of the object: white circle (grey when it is not in its place)
             cv2.circle(frame, locator.position, 14, GREY if locator.away else WHITE, 2)
             if person is not None:
                 cv2.line(frame, person, locator.position, HINT_COLORS.get(last_hint, WHITE), 2)
 
+        # FPS (smoothed so the number does not jump around)
         perf_now = time.perf_counter()
         fps = 0.9 * fps + 0.1 / (perf_now - prev_time)
         prev_time = perf_now
@@ -209,14 +260,14 @@ def main():
         put_text(frame, f"FPS: {fps:.1f}", (10, 30), GREEN)
         put_text(frame, status, (10, 65))
         if last_said:
-            put_text(frame, f"Voice: {ascii_text(last_said)}", (10, frame.shape[0] - 20), scale=0.7)
+            put_text(frame, f"Voice: {last_said.translate(ASCII)}", (10, frame.shape[0] - 20), scale=0.7)
 
         # Recording (the video shows exactly what is on the screen, FPS included)
-        if writer is not None:
+        if out is not None:
             cv2.circle(frame, (frame.shape[1] - 30, 25), 10, RED, -1)
             put_text(frame, "REC", (frame.shape[1] - 95, 33), RED)
             while frames_written <= (time.perf_counter() - record_start) * VIDEO_FPS:
-                writer.write(frame)
+                out.write(frame)
                 frames_written += 1
 
         cv2.imshow("Object finder", frame)
@@ -225,28 +276,34 @@ def main():
         if key == ord("q"):
             break
         if key == ord("v"):
-            if writer is None:
-                VIDEO_FOLDER.mkdir(exist_ok=True)
-                path = VIDEO_FOLDER / time.strftime("demo_%Y%m%d_%H%M%S.mp4")
-                writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), VIDEO_FPS,
-                                         (frame.shape[1], frame.shape[0]))
+            if out is None:
+                # Video writer, like in Lab 5: output folder, codec, frame rate and frame size
+                os.makedirs(VIDEO_FOLDER, exist_ok=True)
+                videoname = os.path.join(VIDEO_FOLDER, time.strftime("demo_%Y%m%d_%H%M%S.avi"))
+                fourcc = cv2.VideoWriter_fourcc(*"XVID")
+                frame_size = (frame.shape[1], frame.shape[0])
+                out = cv2.VideoWriter(videoname, fourcc, VIDEO_FPS, frame_size)
                 record_start, frames_written = time.perf_counter(), 0
-                print("Recording to", path)
+                print("Recording to", os.path.abspath(videoname))
             else:
-                writer.release()
-                writer = None
+                out.release()
+                out = None
                 print("Recording saved")
+        if key == ord("s"):
+            save_steps(raw, undistorted, hsv, colors, target, frame)
         if key == ord("r") and state == "search":
             choose_again("cancel")
         if key == ord("p"):
+            # Lock again: forget the password and the person
             decoder.reset()
-            state, target = "password", None
+            tracker.reset()
+            state, target, last_box = "password", None, None
             tell("welcome")
         if key in KEYS and state != "password" and KEYS[key] in colors:
             start_search(KEYS[key])
 
-    if writer is not None:
-        writer.release()
+    if out is not None:
+        out.release()
     speaker.close()
     cap.release()
     cv2.destroyAllWindows()

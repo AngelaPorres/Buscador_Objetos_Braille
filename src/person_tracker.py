@@ -17,8 +17,8 @@ CLOSE_KERNEL = np.ones((15, 15), np.uint8)  # joins the pieces split by the refl
 def find_vest_blobs(hsv, color_range):
     """Mask of the vest colour and bounding boxes (x, y, w, h) of the big blobs, biggest first."""
     mask = hsv_mask(hsv, color_range["lower"], color_range["upper"])
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, OPEN_KERNEL)    # removes small yellow specks
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, CLOSE_KERNEL)  # fills holes in the vest
+    mask = cv2.dilate(cv2.erode(mask, OPEN_KERNEL), OPEN_KERNEL)    # opening: removes small yellow specks
+    mask = cv2.erode(cv2.dilate(mask, CLOSE_KERNEL), CLOSE_KERNEL)  # closing: fills holes in the vest
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     big = [c for c in contours if cv2.contourArea(c) >= MIN_AREA]
     big.sort(key=cv2.contourArea, reverse=True)
