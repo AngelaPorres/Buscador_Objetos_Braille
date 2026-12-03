@@ -182,7 +182,7 @@ Each module can also be tested on its own:
 ## Authors and use of AI
 
 Ángela Porres Cobb and Miriam Mingo Revuelta. We used the AI assistant Claude to 
-OpenCV functions and draft the documentation. We reviewed,
+look up OpenCV functions and draft the documentation. We reviewed,
 understood and adapted everything.
 
 ## References
