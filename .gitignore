@@ -4,3 +4,8 @@ __pycache__/
 .ipynb_checkpoints/
 *.mp4
 *.avi
+videos/
+docs/pipeline_search/
+.vscode/
+*.docx
+~$*

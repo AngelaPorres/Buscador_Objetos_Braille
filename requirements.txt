@@ -1,0 +1,3 @@
+opencv-python>=4.8,<4.9
+numpy
+pyttsx3==2.90
