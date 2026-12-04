@@ -1,194 +1,210 @@
-# Buscador de Objetos Braille: a voice-guided object finder
+# Buscador de Objetos Braille — Voice-Guided Object Finder
 
-A classical computer vision system that helps a blind or low-vision person find a small object in a room: a wallet,
-the keys, a bottle or a glasses case. A fixed phone camera watches the room, the person identifies with **braille
-cards**, chooses the object with another card and is guided to it by voice with the game of **"hot or cold"**.
+A classical computer vision project designed to help people who are blind or have low vision locate everyday objects using a fixed phone camera and spoken instructions.
 
-Final project of *Computer Vision I* (3rd year of Mathematical Engineering, ICAI, Universidad Pontificia Comillas,
-2026) by **Ángela Porres Cobb** and **Miriam Mingo Revuelta**.
+The system identifies the user through **Braille cards**, lets them choose an object, tracks their position using a **fluorescent yellow vest**, and guides them with a **“hot or cold”** voice interface. It also detects when the object has been picked up.
 
-**Demo video:** [Video_Proyecto_AngelaPorres_MiriamMingo.mp4](https://1drv.ms/v/c/861dfbd251225503/IQBS-EEGo9VLS4xupB8FsH0YAX_cu0pMqjOrHExkmVvGdF0?e=AEMlDB)
+**Computer Vision I · 3rd year, Mathematical Engineering and Artificial Intelligence (iMAT) · Universidad Pontificia Comillas (ICAI), 2026/27**  
+**Authors:** Ángela Porres Cobb and Miriam Mingo Revuelta
+
+**[Watch the demo video](https://1drv.ms/v/c/861dfbd251225503/IQBS-EEGo9VLS4xupB8FsH0YAX_cu0pMqjOrHExkmVvGdF0?e=AEMlDB)**
 
 ## How it works
 
-1. **Password.** The person shows the camera four braille cards, one after another: **G, U, I, A**. The voice says
-   "Correcto" after each right letter. A wrong letter, or more than 15 s without a new one, resets the sequence.
-2. **Object choice.** The person shows the card of the object to look for: **C** wallet, **L** keys, **B** bottle or
-   **E** glasses case.
-3. **Search.** The person wears a fluorescent yellow vest and walks. The system tracks the vest, finds the colour
-   label stuck on the object and measures the distance between them in metres. The voice says *Frío*, *Templado*,
-   *Caliente* or *¡Te quemas!* (cold, warm, hot, burning).
-4. **Found.** When the person picks the object up and lifts it, the voice says *¡Lo has encontrado!* and another
-   object card can be shown.
+1. **Enter the password.** The user shows four Braille cards in order: **G → U → I → A**. Each correct letter is confirmed by voice. An incorrect letter or a delay of more than 15 seconds resets the sequence.
+2. **Choose an object.** A second card selects what to find: **C** (wallet), **L** (keys), **B** (bottle), or **E** (glasses case). The application confirms the selected object aloud.
+3. **Follow the instructions.** The camera tracks the yellow vest and detects the object's coloured label. Using approximate distance estimates, the application says **“Frío”, “Templado”, “Caliente”** or **“¡Te quemas!”** as the user approaches the object.
+4. **Pick it up.** When the label is detected moving away from its original location, the application announces **“¡Lo has encontrado!”**. The user can then select another object.
 
-The voice speaks Spanish, the language of the users of the demo; the code is in English.
+The voice prompts are in **Spanish**, while the source code and this README are in English.
 
-Why "hot or cold"? With a single camera we cannot tell which way the person is facing, so "turn left" or "turn right"
-could be confusing. How close you are does not depend on that.
-
+The *hot or cold* interface avoids relying on the direction the person is facing, which cannot be determined reliably from this camera setup.
 
 ## System architecture
 
-Everything runs in a single loop at the camera rate (≈ 30 FPS): read the frame, undistort it and pass it through a
-state machine (password → object choice → search → object choice …). The tracker only runs once the password is
-right, and the voice plays in the background so the video never freezes.
+The application processes the camera feed at approximately **30 frames per second (FPS)**. Each frame is corrected for lens distortion and then processed according to the current state:
 
-| Module | File | How it works |
+**Password → Object selection → Search → Object selection**
+
+The security module must validate the Braille password before the search starts. During a search, the person tracker, object detector and voice guide work together. Audio playback is asynchronous so that speech does not pause the video.
+
+| Module | Main files | What it does |
 |---|---|---|
-| Camera | `camera.py` | Reads the MJPEG stream of the DroidCam app (iPhone) over Wi-Fi with `cv2.VideoCapture`, at 1280×720. |
-| Calibration | `calibration.ipynb`, `undistortion.py` | Offline, with 56 photos of a chessboard of 8×6 inner corners and 25 mm squares: `findChessboardCorners` → `cornerSubPix` → `calibrateCamera` (RMS = 1.88 px). K is adapted to the video resolution and the undistortion maps are built once (`initUndistortRectifyMap`); each frame only needs `remap`. |
-| Braille cards | `braille.py`, `generate_cards.py` | Each card is an A4 sheet: black frame, a thicker bottom band (tells which side is down) and a 2×3 grid where every active dot is a black square. |
-| Card detector | `card_detector.py` | Grey → Gaussian blur → Canny → contours of the raw and the dilated edges → `approxPolyDP`: convex quadrilaterals → `warpPerspective` to a front view → Otsu → checks (contrast, black frame, band at the bottom, or rotate 180°) → read the 6 cells by slicing → braille dictionary. |
-| Password decoder | `sequence_decoder.py` | A letter counts after 8 consecutive frames. Stores up to 4 letters; a wrong letter or a 15 s timeout forgets the sequence; the same card is not counted twice. |
-| Person tracker | `person_tracker.py` | HSV mask of the vest → opening 5×5 + closing 15×15 → biggest blob → bounding box. A constant-velocity Kalman filter (`cv2.KalmanFilter`) smooths the position and predicts it while the vest is hidden; measurements more than 200 px from the prediction are ignored; the track is reset after 0.5 s without the vest. |
-| Object labels | `object_detector.py` | Each object carries a 6 cm matte colour square. HSV mask → opening + closing 3×3 → contour with an area of 60–8000 px², not elongated and with 4 corners. The place of the object is the median of the first 15 detections. |
-| HSV tuner | `hsv_tuner.py`, `color_mask.py` | Trackbars (as in Lab 1) to tune every colour in the room. The ranges are saved in `colors.json` (red wraps around H = 0). |
-| Hot/cold guide | `guide.py` | Pinhole model with the calibrated K: Z = fx·S/s and X = (u − cx)·Z/fx, with S = 6 cm for the label and the vest size (0.5 × 0.6 m) for the person. Distance on the floor plane, median of 8 frames. Levels relative to the furthest distance of the search, with hysteresis. "Found" only when the label is seen out of its place (picked up), not when it is just hidden. |
-| Voice | `speaker.py` | Every phrase is recorded once to WAV with pyttsx3 at start-up and then played with `winsound` asynchronously (a direct pyttsx3 call blocks for ≈ 2 s). |
-| Main program | `main.py` | Full flow, drawings (boxes, FPS, status, subtitles), video recording with `cv2.VideoWriter` and saving of the processing steps. |
+| Camera and calibration | `camera.py`, `calibration.ipynb`, `undistortion.py` | Captures the iPhone's DroidCam video stream, uses an offline camera calibration and corrects lens distortion without recalculating the correction maps on every frame. |
+| Braille card recognition | `braille.py`, `generate_cards.py`, `card_detector.py` | Locates high-contrast cards using image processing, corrects their perspective and reads the six Braille positions. |
+| Password decoder | `sequence_decoder.py` | Checks that each letter is stable for eight consecutive frames, remembers up to four letters and handles mistakes, repeated cards and timeouts. |
+| Person tracker | `person_tracker.py` | Detects the yellow vest using HSV colour segmentation and morphological operations, draws a bounding box and uses a Kalman filter to smooth motion and predict short occlusions. |
+| Object detector | `object_detector.py`, `color_mask.py` | Recognises four objects through coloured square labels, filters detections by shape and size, and stores each selected object's initial location. |
+| Distance and voice guidance | `guide.py`, `speaker.py` | Estimates the distance using the calibrated camera model and known marker dimensions, selects the *hot or cold* level, and plays voice prompts without stopping the video. |
+| Colour adjustment | `hsv_tuner.py`, `colors.json` | Provides interactive HSV sliders to adapt colour detection to the lighting conditions. |
+| Main application | `main.py` | Manages the complete workflow, on-screen indicators, FPS display, recording and intermediate image captures. |
 
-### Image transformations
+### Image-processing pipeline
 
-Braille card detection on a frame of the demo recording (the same steps that `test_card_detector.py` saves in
-`docs/pipeline/` with `s`): undistorted frame, Canny edges, 4-corner contours and decoded letter; then the front view
-of the card and its 6 cells after Otsu.
+**Braille recognition:** grayscale → Gaussian blur → Canny edges → contours → perspective correction → Otsu threshold → six-cell reading → decoded letter.
 
 <p align="center">
-  <img src="docs/pipeline/00_original.png" width="24%" alt="Undistorted frame">
-  <img src="docs/pipeline/03_edges.png" width="24%" alt="Canny edges">
-  <img src="docs/pipeline/04_candidates.png" width="24%" alt="4-corner contours">
-  <img src="docs/pipeline/07_result.png" width="24%" alt="Decoded letter">
+  <img src="docs/pipeline/00_original.png" width="24%" alt="Undistorted camera frame">
+  <img src="docs/pipeline/03_edges.png" width="24%" alt="Canny edge detection">
+  <img src="docs/pipeline/04_candidates.png" width="24%" alt="Four-corner card candidates">
+  <img src="docs/pipeline/07_result.png" width="24%" alt="Recognised Braille letter">
 </p>
 <p align="center">
-  <img src="docs/pipeline/05_warped.png" width="15%" alt="Front view (warpPerspective)">
-  <img src="docs/pipeline/06_card_binary.png" width="15%" alt="Otsu and the 6 cells">
+  <img src="docs/pipeline/05_warped.png" width="20%" alt="Perspective-corrected card">
+  <img src="docs/pipeline/06_card_binary.png" width="20%" alt="Thresholded card and Braille cells">
 </p>
 
-During a search, `main.py` saves the person and object steps with `s` in `docs/pipeline_search/`: undistorted
-frame, HSV, vest mask, opening, closing, label mask, cleaned label mask and result.
+**Object search:** BGR → HSV → vest and object colour masks → morphological opening/closing → contours and bounding boxes → approximate distance → voice feedback.
+
+The program can save intermediate processing images by pressing `s` during execution.
+
+## Features beyond the required modules
+
+The course required camera calibration, a visual-pattern security system, sequence decoding, object/person tracking and real-time video output. We extended this basic pipeline with:
+
+- **Four-object detection:** colour- and shape-based identification of a wallet, keys, a bottle and a glasses case.
+- **Braille-based object selection:** the user can choose the target with another card, rather than needing keyboard input.
+- **Voice-guided search:** approximate metric distance estimates drive the *hot or cold* instructions, with smoothing and hysteresis to reduce rapid changes.
+- **Pick-up confirmation:** the system checks whether the selected label has moved from its saved location instead of treating temporary occlusion as success.
+- **Occlusion handling:** a Kalman filter predicts the person's position when the vest briefly disappears from view.
+- **Interactive HSV tuner:** colour thresholds can be adjusted for the room and saved without modifying the source code.
+- **Non-blocking speech:** pre-generated voice messages play asynchronously so the camera feed keeps running.
 
 ## Repository structure
 
-```
-├── calibration.ipynb        # offline camera calibration (the photos in data/ are not uploaded)
-├── calibration.npz          # K, distortion coefficients and RMS
-├── colors.json              # HSV ranges: vest, wallet, keys, bottle, glasses_case
-├── requirements.txt         # Python packages
-├── cards/                   # braille cards ready to print (G, U, I, A, C, L, B, E)
-├── docs/                    # chessboard to print and pipeline images
+```text
+├── calibration.ipynb       # Offline camera calibration
+├── calibration.npz         # Saved camera matrix and distortion coefficients
+├── colors.json             # Saved HSV thresholds
+├── requirements.txt        # Python dependencies
+├── cards/                  # Printable Braille cards
+├── docs/                   # Calibration pattern and pipeline images
 └── src/
-    ├── main.py              # full program
-    ├── camera.py            # camera address + simple viewer with FPS
-    ├── undistortion.py
-    ├── braille.py, generate_cards.py, card_detector.py, sequence_decoder.py
-    ├── color_mask.py, hsv_tuner.py, object_detector.py, person_tracker.py
-    ├── guide.py, speaker.py
-    └── test_*.py            # live test of each module
+    ├── main.py             # Full application
+    ├── camera.py           # Video capture
+    ├── undistortion.py     # Lens correction
+    ├── braille.py
+    ├── generate_cards.py
+    ├── card_detector.py
+    ├── sequence_decoder.py
+    ├── color_mask.py
+    ├── hsv_tuner.py
+    ├── object_detector.py
+    ├── person_tracker.py
+    ├── guide.py
+    ├── speaker.py
+    └── test_*.py           # Individual module tests
 ```
+
+The calibration photographs are not included in the repository.
 
 ## Installation
 
-Tested on Windows 11 with Python 3.9 and OpenCV 4.8. The voice uses `winsound` and the Windows speech voices, so
-`main.py` needs Windows with a Spanish voice installed (for example, Microsoft Helena).
+**Tested environment:** Windows 11, Python 3.9 and OpenCV 4.8. The voice output uses `winsound` and requires a Spanish voice installed in Windows.
+
+From the project directory:
 
 ```bash
-conda create -n voi-lab python=3.9
-conda activate voi-lab
+conda create -n vision-braille python=3.9
+conda activate vision-braille
 pip install -r requirements.txt
 ```
 
-Use **pyttsx3 2.90**: with 2.99 only the first phrase is spoken. The calibration notebook also needs
-`pip install notebook matplotlib pillow pillow-heif`.
+For voice generation, the tested version is **`pyttsx3==2.90`**. Version 2.99 caused problems with repeated speech during development. For the calibration notebook, additional packages may be required: `notebook`, `matplotlib`, `pillow` and `pillow-heif`.
 
-### Camera
+### 1. Connect the camera
 
-1. Install **DroidCam** on the phone and connect the phone and the laptop to the same network. University networks
-   often block the traffic between devices; the phone's hotspot works.
-2. Write the address shown in the app in `CAMERA_URL` (`src/camera.py`), for example `http://172.20.10.1:4747/video`.
-   Close the DroidCam Windows client if it is open (otherwise the app says "Busy").
-3. Check it with `python src/camera.py` (`d` turns the undistortion on and off).
+1. Install **DroidCam** on the phone and connect the phone and computer to the same network. A personal hotspot can be used if the network isolates devices.
+2. Edit `CAMERA_URL` in `src/camera.py` to match the address provided by DroidCam (for example, `http://172.20.10.1:4747/video`).
+3. Check that the feed is working:
 
-### Cards, labels and vest
+```bash
+python src/camera.py
+```
 
-- Print `cards/card_*.png` fitted to an A4 sheet (or create them again with `python src/generate_cards.py`).
-- Print a 6 cm square of each colour on matte paper and stick it on the side of the object that faces the camera:
-  **red → wallet, purple → keys, blue → bottle, green → glasses case**. The guide uses the 6 cm to measure distances,
-  so keep that size.
-- The person wears a fluorescent yellow vest. Nothing else big and yellow should be in the room, and nobody should
-  wear clothes with the colours of the labels.
+The calibration parameters were obtained with the **rear 1× camera of the iPhone**. A different camera or capture configuration may require recalibration.
 
-### Colours
+### 2. Prepare the cards, labels and vest
 
-The HSV ranges depend on the light, so tune them in the room where you will use the system:
+- Print the Braille cards in `cards/` on A4 sheets (or generate them again with `python src/generate_cards.py`). The cards include a dark frame, a thicker bottom edge and a 2×3 Braille grid.
+- Attach a **matte 6 × 6 cm coloured square** to each object, facing the camera: **red = wallet; purple = keys; blue = bottle; green = glasses case**. The known label size is used in the distance estimate.
+- Wear a **fluorescent yellow vest**. Avoid large yellow objects and items with colours similar to the labels in the camera's field of view.
+
+### 3. Adjust the colours
+
+HSV thresholds depend on the environment and lighting. Use the tuner before running a new setup:
 
 ```bash
 python src/hsv_tuner.py
 ```
 
-Click on an object to centre the ranges on its colour, adjust the trackbars and press `1` vest, `2` wallet, `3` keys,
-`4` bottle or `5` glasses case to save the range.
+Adjust the colour ranges with the sliders and save them in `colors.json`. In the tuner, keys `1`–`5` correspond to vest, wallet, keys, bottle and glasses case, respectively.
 
-## Usage
+## Running the application
 
 ```bash
 python src/main.py
 ```
 
+Show the **G, U, I, A** cards in order, choose an object with its Braille card and follow the spoken instructions.
+
 | Key | Action |
 |---|---|
-| `v` | Start / stop recording (saved in `videos/` at 30 FPS, with the FPS on the frames) |
-| `s` | Save every processing step of the current frame in `docs/pipeline_search/` |
-| `c` `l` `b` `e` | Start a search without the card (after the password) |
-| `r` | Cancel the search |
-| `p` | Lock the system again (asks for the password) |
+| `c`, `l`, `b`, `e` | Select an object without a card after unlocking |
+| `r` | Cancel the current search |
+| `p` | Lock the system and require the password again |
+| `s` | Save the processing stages of the current frame |
+| `v` | Start or stop video recording |
 | `q` | Quit |
 
-On screen: green box = vest measured in this frame, yellow box = vest hidden (Kalman prediction), red dot = person,
-white box = object label, white circle = its place, line person–object in the colour of the last hint, FPS, status
-line and the last spoken phrase.
+On-screen feedback includes the detected person (green box), a Kalman prediction if the vest is temporarily hidden (yellow box), the selected label and stored object location, the current voice hint, and the FPS counter.
 
-Each module can also be tested on its own:
+### Individual module tests
 
-| Script | What it tests |
+| Script | Purpose |
 |---|---|
-| `test_card_detector.py` | Card detection and decoding (`s` saves the steps in `docs/pipeline/`) |
-| `test_decoder.py` | Password sequence (`r` resets it) |
-| `test_objects.py` | Label detection of the four objects |
-| `test_tracker.py` | Vest tracker with the Kalman filter (`r` resets it) |
-| `test_guide.py` | Hot/cold guide with voice (`r` starts again) |
+| `test_card_detector.py` | Detect and decode Braille cards |
+| `test_decoder.py` | Test the password sequence and reset logic |
+| `test_objects.py` | Detect the four coloured labels |
+| `test_tracker.py` | Test vest tracking and Kalman prediction |
+| `test_guide.py` | Test distance-based guidance and voice output |
+
+Run any of these scripts with `python src/<script_name>.py`.
 
 ## Results
 
-- **Calibration:** corners found in 56/56 photos; RMS reprojection error of 1.88 px (≈ 0.6 px at the video
-  resolution).
-- **Speed:** ≈ 30 FPS with the whole system, which is the limit of the camera (median of 30.3 FPS in 60 frames of
-  the demo recordings; 95 % above 25 FPS). The undistortion does not lower it.
-- **Card detector (synthetic test):** 192/192 cards read; ≈ 96 % with cards only 100 px high (≈ 2.2 m away); 0 false
-  positives in 200 images without cards; ≈ 19 ms per frame.
-- **Label detector (synthetic test):** 94–96 % with labels of 16–70 px; ≈ 3.3 ms per object.
-- **Tracker (synthetic test):** median error of 1 px; keeps the position with the vest hidden for 10 frames.
-- **Real demo** (1 December 2026, a university corridor, blindfolded user, ≈ 27 min of recordings): 19 searches
-  ended with "¡Lo has encontrado!", with the four objects.
+The modules were tested individually and together using the phone camera. The complete system was also tested in a university corridor with a blindfolded participant wearing the fluorescent vest.
+
+| Test | Result |
+|---|---|
+| Camera calibration | Chessboard corners detected in **56/56 photographs**; reprojection RMS **1.88 px** at photo resolution |
+| Password system | Correctly accepts **GUIA** and resets after an incorrect letter or timeout |
+| Person and object detection | Tracks the vest and recognises the coloured labels associated with all four objects |
+| Full-system tests | Approximately **27 minutes** of recorded testing and **19 completed searches** |
+| Final demo | All **four objects found**, each within **15–23 seconds** of starting the search |
+| Performance | Median **30.4 FPS**, minimum **26 FPS**; **98%** of analysed frames reached at least **28 FPS** |
+
+The demo contains five recordings with voice: one showing the security system and four demonstrating object searches. The on-screen FPS value is included in the recordings.
 
 ## Limitations and future work
 
-- Distances come from the apparent size of the vest and of the label, so depth is the least precise part. A floor
-  homography or a camera placed high up would improve it.
-- A label closer than ≈ 0.7 m to the camera is too big (more than 8000 px²) and is discarded.
-- The person must wear the vest. Background subtraction (MOG2) or a person detector could remove that need, and SIFT
-  or a trained detector could find objects without labels.
-- A second guide mode with "left" and "right", from the direction in which the person walks.
+- **Approximate distance estimates:** depth is inferred from the apparent size of the vest and the labels, so bending down or reaching for an object can temporarily affect the guidance. A camera mounted higher or a floor-plane homography could improve accuracy.
+- **Visibility and lighting:** labels must face the camera and colours must be distinguishable from the background. Very close labels can exceed the detector's configured maximum area and be missed.
+- **Vest dependency:** the current tracker requires a fluorescent yellow vest. Background subtraction or person detection could remove this requirement.
+- **Object markers:** the current version recognises colour labels rather than unrestricted objects. Feature-based recognition (e.g. SIFT) or a trained detector could support marker-free search.
+- **Directions:** a future version could add left/right instructions based on the user's movement direction.
 
-## Authors and use of AI
+This is a **controlled-environment prototype**, not a replacement for a mobility aid or an independent navigation system.
 
-Ángela Porres Cobb and Miriam Mingo Revuelta. We used the AI assistant Claude to 
-look up OpenCV functions and draft the documentation. We reviewed,
-understood and adapted everything.
+## Authors and AI assistance
+
+Developed by **Ángela Porres Cobb** and **Miriam Mingo Revuelta** as a Computer Vision I project at **Universidad Pontificia Comillas (ICAI)**.
+
+AI assistants were used to consult OpenCV functionality and help draft and revise documentation. We reviewed, understood and adapted the resulting material.
 
 ## References
 
-- Z. Zhang, "A flexible new technique for camera calibration", *IEEE TPAMI*, 22(11), 2000.
-- J. Canny, "A computational approach to edge detection", *IEEE TPAMI*, 8(6), 1986.
-- R. E. Kalman, "A new approach to linear filtering and prediction problems", *J. Basic Eng.*, 82(1), 1960.
-- R. Hartley and A. Zisserman, *Multiple View Geometry in Computer Vision*, 2nd ed., Cambridge University Press, 2004.
-- [OpenCV 4.8 documentation](https://docs.opencv.org/4.8.0/) · [pyttsx3](https://pyttsx3.readthedocs.io)
+- Universidad Pontificia Comillas (ICAI). *Computer Vision I: Laboratory Sessions 1–5 and Final Project Instructions*, 2026/27.
+- [OpenCV 4.8.0 Documentation](https://docs.opencv.org/4.8.0/).
+- [ONCE — Aprender braille](https://www.once.es/servicios-sociales/braille/aprender-braille).
+- [pyttsx3 2.90 on PyPI](https://pypi.org/project/pyttsx3/2.90/).
