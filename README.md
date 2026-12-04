@@ -7,7 +7,7 @@ cards**, chooses the object with another card and is guided to it by voice with 
 Final project of *Computer Vision I* (3rd year of Mathematical Engineering, ICAI, Universidad Pontificia Comillas,
 2026) by **Ángela Porres Cobb** and **Miriam Mingo Revuelta**.
 
-<!-- Demo video: add the link here -->
+**Demo video:** [Video_Proyecto_AngelaPorres_MiriamMingo.mp4](https://1drv.ms/v/c/861dfbd251225503/IQBS-EEGo9VLS4xupB8FsH0YAX_cu0pMqjOrHExkmVvGdF0?e=AEMlDB)
 
 ## How it works
 
